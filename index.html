@@ -1674,6 +1674,10 @@ main[data-page=turf] .turf-board { overflow-x: clip; }
 .turf-paid { display: flex; align-items: center; gap: 10px; }
 .turf-head-badge { margin-top: 6px; }
 /* A WhatsApp message as it will be sent. */
+/* A festival's name is never cut in two: on a narrow card its pill and Edit go below it (found 16 December). */
+.line[data-festival] { flex-wrap: wrap; }
+.line[data-festival] .line-main { flex: 1 1 120px; }
+.line[data-festival] .line-main b { overflow-wrap: normal; }
 .festival-emoji { width: 30px; flex: none; text-align: center; font-size: var(--text-xl); line-height: 1; }
 .festival-ask { margin-bottom: 12px; color: var(--ink); font-weight: 600; }
 .message-preview { margin: 0; padding: 16px; white-space: pre-wrap; border: 1px solid var(--line); border-radius: var(--r); background: var(--inset); box-shadow: inset 0 1px 2px rgba(37, 59, 74, 0.135); color: var(--ink); font: 14px/1.6 var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -5430,10 +5434,12 @@ var ArenaTurf = (function () {
   }
   function voidLine(order, why) { order.status = 'void'; order.reason = why; order.revision = Number(order.revision || 1) + 1; }
   // Puts the turf amounts where they belong: the whole fee on the booking's bill for one payer, or one share per player.
-  function sync(state, booking, now, id, alone) {
-    if (locked(state, booking)) return;
+  // back: the turf comes back from the players to an open bill; a bill from the gaming floor on it meanwhile does not stop that (found
+  // 16 December: the shares were left on the players' closed bills and the turf was lost).
+  function sync(state, booking, now, id, alone, back) {
+    if (!back && locked(state, booking)) return;
     // Every slot on a shared bill puts its own fee there.
-    if (!alone && booking.split !== 'yes') linked(state, booking).forEach(function (other) { if (other.split !== 'yes') sync(state, other, now, id + '-' + other.id, true); });
+    if (!alone && booking.split !== 'yes') linked(state, booking).forEach(function (other) { if (other.split !== 'yes') sync(state, other, now, id + '-' + other.id, true, back); });
     state.Orders = state.Orders || [];
     var lines = turfLines(state, booking.id), main = tabOf(state, booking.tabId);
     var fee = lines.find(function (o) { return meta(o).part === 'fee'; });
@@ -5514,7 +5520,7 @@ var ArenaTurf = (function () {
       var t = tabOf(state, tid);
       return (t && t.status !== 'open' && t.status !== 'void') || itemsOn(state, tid) || held(state, tid) || playing(state, tid) ||
         (state.BillDetails || []).some(function (d) { return d.tabId === tid && !ArenaCore.isVoidedBill(state, d.id); });
-    }) || pooled(state, booking.id).length > 0 || (state.Orders || []).some(function (o) { return o.status === 'active' && tabs.indexOf(o.tabId) >= 0 && (carried(o) || o.category === 'Turf' && Number(o.totalPaise) > 0 && own.indexOf(meta(o).bookingId) < 0); });
+    }) || pooled(state, booking.id).length > 0 || turfLines(state, booking.id).some(function (o) { return Number(o.totalPaise) > 0 && tabs.indexOf(o.tabId) < 0; }) || (state.Orders || []).some(function (o) { return o.status === 'active' && tabs.indexOf(o.tabId) >= 0 && (carried(o) || (o.category === 'Turf' || o.category === SHARED) && Number(o.totalPaise) > 0 && own.indexOf(meta(o).bookingId) < 0); });
   }
   function playerTab(state, booking, player, now, id) {
     var t = { id: id + '-tab', customer: (player.name + ' · Turf').slice(0, 80), phone: '', status: 'open', createdMs: now, kind: 'turf_player' };
@@ -6101,7 +6107,8 @@ var ArenaTurf = (function () {
       var others = linked(state, booking);
       check(others.length > 0, 'This slot has its own bill.');
       check([booking].concat(others).every(function (b) { return b.split !== 'yes'; }), 'Make it one payer first.');
-      check(!locked(state, booking), 'This bill is already settled or moved.');
+      // Every slot of it: one whose turf is already on another bill (part of a pending bill moved) keeps it there (found 16 December).
+      check([booking].concat(others).every(function (b) { return !locked(state, b); }), 'This bill is already settled or moved.');
       others.forEach(function (b) {
         turfLines(state, b.id).forEach(function (o) { voidLine(o, 'Paid separately'); });
         b.tabId = ''; b.updatedMs = now; b.revision = b.revision + 1;
@@ -6134,10 +6141,11 @@ var ArenaTurf = (function () {
       var rest = later.map(function (run, n) { return piece(run, 'later-' + n, laterTab); });
       // The hours chosen: this booking, and slots on its bill for any not next to them.
       booking.startHour = now1[0].start; booking.hours = now1[0].hours; booking.updatedMs = now; booking.revision = booking.revision + 1;
-      // A discount more than the hours kept here come to goes on to the hours left.
+      // A discount more than these hours come to goes on to the other hours kept here, then to the hours left.
       var over = capDiscount(state, booking);
-      rest.forEach(function (b) { b.discountPaise = over; over = capDiscount(state, b); });
-      if (now1.length > 1) { var main2 = ensureMain(state, booking, now, id); now1.slice(1).forEach(function (run, n) { piece(run, 'now-' + n, main2.id); }); }
+      var goesOn = function (b) { b.discountPaise = over; over = capDiscount(state, b); };
+      if (now1.length > 1) { var main2 = ensureMain(state, booking, now, id); now1.slice(1).forEach(function (run, n) { goesOn(piece(run, 'now-' + n, main2.id)); }); }
+      rest.forEach(goesOn);
       sync(state, booking, now, id);
       if (laterTab) sync(state, rest[0], now, id + '-later');
       return { bookingId: booking.id, laterIds: rest.map(function (b) { return b.id; }), message: 'Separated: ' + pick.length + (pick.length === 1 ? ' hour' : ' hours') + ' to settle now; the rest on their own bill.' };
@@ -6214,6 +6222,7 @@ var ArenaTurf = (function () {
         check(!booking.tabId || !held(state, booking.tabId), 'Money was paid in advance on this booking, so one payer pays it.');
         var own = tabOf(state, booking.tabId);
         check(!own || (own.status === 'open' && !playing(state, own.id)), 'This booking’s bill is already closed.');
+        check([booking].concat(linked(state, booking)).every(function (b) { return !locked(state, b); }), 'This bill is already settled or moved.');
         booking.split = 'yes';
         booking.discountPaise = discountOf(state, booking, cmd.discountPaise == null ? 0 : cmd.discountPaise);
         // Items already on the booking become everyone's, shared among the players as they are added.
@@ -6231,7 +6240,7 @@ var ArenaTurf = (function () {
         booking.split = ''; booking.discountPaise = 0;
       }
       booking.updatedMs = now; booking.revision = booking.revision + 1;
-      sync(state, booking, now, id);
+      sync(state, booking, now, id, false, !cmd.on);
       return { bookingId: booking.id, message: cmd.on ? 'Split among players.' : 'One payer.' };
     }
     if (cmd.type === 'TURF_POOL') {
@@ -9682,20 +9691,24 @@ function serverOnce(name, args, ms) {
 // frame in the hidden connection can drop the server's answers, so the screen read "Not updated" and Refresh did nothing). Asked at
 // once; with no answer in four seconds asked again the direct way, and again at eight; the first answer is used. A look writes
 // nothing, so asking twice is harmless.
-function lookOnce(name, args, ms, tries = [0, 4000, 8000]) {
+function lookOnce(name, args, ms, tries = [0, 4000, 8000], aSave = false) {
   return new Promise((resolve, reject) => {
-    let done = false, failures = 0, sent = 0;
+    let done = false, failures = 0, sent = 0, waiting = 0;
     const timers = [];
     const finish = (fn, value) => { if (done) return; done = true; timers.forEach(clearTimeout); fn(value); };
     // Each try once: at its time, or at once when the one before it failed outright (a held one is waited for).
     const send = which => {
       if (done || which >= tries.length || which < sent) return;
       sent = which + 1;
+      waiting++;
       const call = which === 1 && typeof google === 'undefined' ? directCall(name, args) : callServer(name, args);
       call.then(reply => {
+        waiting--;
         if (reply && reply.ok) finish(resolve, reply.data);
+        // One copy of a save finding the server busy with another (or with the save before) says nothing about that other one: waited for.
+        else if (aSave && waiting && !(reply && (reply.notSaved || reply.alreadySaved)) && !/sign in|expired|Access denied/i.test(reply && reply.error)) failures++;
         else finish(reject, Object.assign(new Error(reply && reply.error || 'Request failed.'), { notSaved: !!(reply && reply.notSaved), alreadySaved: !!(reply && reply.alreadySaved) }));
-      }, () => { failures++; if (failures === tries.length) finish(reject, new Error('Connection interrupted.')); else send(sent); });
+      }, () => { waiting--; failures++; if (failures === tries.length) finish(reject, new Error('Connection interrupted.')); else send(sent); });
     };
     tries.forEach((at, which) => timers.push(setTimeout(() => send(which), at)));
     timers.push(setTimeout(() => {
@@ -9704,6 +9717,11 @@ function lookOnce(name, args, ms, tries = [0, 4000, 8000]) {
     }, ms));
   });
 }
+// A save goes the two ways a look goes (owner, 16 December, as on Manipal 21 November: the hidden connection had stopped carrying
+// anything while the direct way still brought the data, and every save waited on the hidden one, "Not saved yet · retrying"). Sent at
+// once; with no answer in six seconds sent the direct way, and the first way again at twenty; the first answer is used. Every copy
+// carries the same request ID, so the server makes the save once and gives a copy its result (madeBefore_ in Store.gs).
+const saveCall = (name, ...args) => lookOnce(name, args, 45000, [0, 6000, 20000], true);
 // A look at the data gives up sooner than a save, so a lost answer never holds the screen for long.
 function rpcWithin(ms, name, ...args) {
   if (AFTER_SAVES.has(name) && typeof outbox !== 'undefined' && outbox.length) return outboxDrained().then(() => rpcWithin(ms, name, ...args));
@@ -9832,7 +9850,7 @@ function openSheet(config) {
   }
 }
 
-const flow = createSaveFlow(storage || { getItem: () => null, setItem: () => { throw new Error('blocked'); }, removeItem: () => {} }, request => rpc('rpcCommand', token, withBase(request)), flowNotice, () => nowMs());
+const flow = createSaveFlow(storage || { getItem: () => null, setItem: () => { throw new Error('blocked'); }, removeItem: () => {} }, request => saveCall('rpcCommand', token, withBase(request)), flowNotice, () => nowMs());
 
 function setBusy(on) {
   document.body.classList.toggle('busy', on);
@@ -17385,8 +17403,9 @@ const outboxWaiting = () => outbox.filter(item => !heldIds.has(item.id));
 // yet · retrying"): a save waiting out its pause, or still waiting on a request that will never be answered, is sent again at once,
 // with the same request ID, so it is never entered twice.
 let outboxKick = null, outboxSentAt = 0;
-// A save whose request has gone unanswered for more than 8 seconds while the server answers other requests was lost on the way.
-const outboxHeld = () => outboxBusy && outboxSentAt > 0 && Date.now() - outboxSentAt > 8000;
+// A save unanswered for more than 25 seconds, every way it was sent (saveCall in core.js), while the server answers other requests was
+// lost on the way.
+const outboxHeld = () => outboxBusy && outboxSentAt > 0 && Date.now() - outboxSentAt > 25000;
 function kickOutbox() {
   if (outboxKick) { const kick = outboxKick; outboxKick = null; kick(); return; }
   if (outbox.length && !outboxBusy) pumpOutbox();
@@ -17427,7 +17446,7 @@ async function pumpOutbox() {
       }
       let reply;
       // With the moment it was made, so a save that arrives late keeps its times.
-      try { reply = await kickable(rpc('rpcCommand', token, withBase({ id: item.id, command: item.command, at: item.at }))); }
+      try { reply = await kickable(saveCall('rpcCommand', token, withBase({ id: item.id, command: item.command, at: item.at }))); }
       catch (e) {
         if (e.kicked) { wait = 2000; continue; }
         if (e.notSaved) {
@@ -17498,7 +17517,7 @@ async function sendMany() {
   const items = outbox.slice(0, Math.min(MANY_MAX, sendable()));
   const base = withBase({}).base;
   let reply;
-  try { reply = await kickable(rpc('rpcCommands', token, items.map(item => ({ id: item.id, command: item.command, at: item.at })), base)); }
+  try { reply = await kickable(saveCall('rpcCommands', token, items.map(item => ({ id: item.id, command: item.command, at: item.at })), base)); }
   catch (e) {
     if (e.kicked) return 'next';
     if (/does not offer|not simulated|^Invalid request\.$/.test(e.message)) { manyOff = true; return 'next'; }
@@ -17811,7 +17830,7 @@ function watchArrivals() {
 // A release while this page is open (owner, 1 November: a counter screen open since before 29 October ran the old app, its
 // saves stuck behind one another until it was refreshed): the page reloads itself into the new one, once nothing is waiting
 // to be saved and no sheet is open, and once for each release (a page and a server released a minute apart never loop).
-const APP_BUILD = "547cf1249f69";
+const APP_BUILD = "15437706e6e1";
 // On City Arena's own address a screen moves to a release only once the site really serves it (owner, 24 November, as on Manipal
 // 10 November: a screen reloaded before the site had the new page and opened the old one again, never asking a second time). The
 // fresh page is asked for directly and kept as the page the device opens; until the site has it, a later refresh asks again.
