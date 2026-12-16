@@ -11,7 +11,8 @@ self.addEventListener('fetch', event => {
   if (request.mode !== 'navigate' || new URL(request.url).origin !== self.location.origin) return;
   event.respondWith(caches.open(PAGE_CACHE).then(async cache => {
     const kept = await cache.match('./');
-    const fresh = fetch(request.url, { cache: 'no-store', credentials: 'same-origin' }).then(response => {
+    // "Has it changed?", so an unchanged page is never downloaded again.
+    const fresh = fetch(request.url, { cache: 'no-cache', credentials: 'same-origin' }).then(response => {
       if (response.ok) cache.put('./', response.clone());
       return response;
     });
